@@ -78,6 +78,55 @@ class AuditTest(unittest.TestCase):
             row = self.audit({"name": "x", "results": str(p), "results_time_field": "observed_at"})["agents"][0]
             self.assertEqual(row["results"]["status"], a.UNREADABLE, body)
 
+    def test_jsonl_content_timestamp_uses_newest_line(self):
+        p = self.d / "session.jsonl"
+        # Fresh mtime, but content says the latest event is 50h old.
+        lines = [
+            json.dumps({"observed_at": iso(self.now, 80), "role": "user"}),
+            "",  # blank lines ignored
+            "not-json",
+            json.dumps({"observed_at": iso(self.now, 50), "role": "assistant"}),
+            json.dumps({"other": 1}),
+        ]
+        p.write_text("\n".join(lines) + "\n")
+        row = self.audit({"name": "x", "chat": str(p), "chat_time_field": "observed_at",
+                          "max_age_hours": 36})["agents"][0]
+        self.assertEqual((row["chat"]["status"], row["chat"]["patterns"][0]["time_source"]),
+                         (a.STALE, "content"))
+        self.assertAlmostEqual(row["chat"]["newest_age_hours"], 50.0, delta=0.2)
+
+    def test_jsonl_without_usable_timestamp_is_unreadable(self):
+        p = self.d / "session.jsonl"
+        p.write_text(json.dumps({"msg": "hi"}) + "\n" + json.dumps([1, 2]) + "\n")
+        row = self.audit({"name": "x", "chat": str(p), "chat_time_field": "observed_at"})["agents"][0]
+        self.assertEqual(row["chat"]["status"], a.UNREADABLE)
+
+    def test_markdown_front_matter_content_timestamp(self):
+        p = self.d / "memory.md"
+        p.write_text("---\n"
+                     "title: tracker\n"
+                     f'observed_at: "{iso(self.now, 50)}"\n'
+                     "---\n"
+                     "# Memory\nbody\n")
+        row = self.audit({"name": "x", "memory": str(p), "memory_time_field": "observed_at",
+                          "max_age_hours": 36})["agents"][0]
+        self.assertEqual((row["memory"]["status"], row["memory"]["patterns"][0]["time_source"]),
+                         (a.STALE, "content"))
+        self.assertAlmostEqual(row["memory"]["newest_age_hours"], 50.0, delta=0.2)
+
+    def test_markdown_front_matter_unusable_is_a_gap(self):
+        cases = [
+            "# no front matter\n",
+            "---\ntitle: only\n---\nbody\n",
+            "---\nobserved_at: soon\n---\n",
+            "---\nobserved_at: 2020-01-01T00:00:00Z\n",  # unclosed
+        ]
+        p = self.d / "memory.md"
+        for body in cases:
+            p.write_text(body)
+            row = self.audit({"name": "x", "memory": str(p), "memory_time_field": "observed_at"})["agents"][0]
+            self.assertEqual(row["memory"]["status"], a.UNREADABLE, body)
+
     def test_parse_time_formats(self):
         base = datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc).timestamp()
         for s in ["2026-01-02T03:04:05Z", "2026-01-02T03:04:05z", "2026-01-02T03:04:05+0000",
