@@ -122,6 +122,24 @@ The push fix was observed in one setup over one day. Not run on Python 3.9 yet (
 
 ## Roadmap
 
+Maintain existing sync behavior. Feature work is paused pending user demand or an explicit restart decision.
+
+### Maintenance only
+
+No new features are scheduled.
+
+### Next
+
+When a user reports a failure or a regression is confirmed, reproduce it with a minimal fixture and verify the narrow fix.
+
+### Later
+
+Keep additional timestamp formats and downstream usage receipts as proposals.
+
+### Previous milestones and proposals
+
+Unscheduled ideas below need evidence of demand.
+
 - Commit-time check for git-based agents
 - JSONL and front-matter timestamps
 - Optional "used downstream" layer (a receipt per consumed result)
