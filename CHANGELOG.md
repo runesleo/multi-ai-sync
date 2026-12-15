@@ -5,6 +5,7 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 ## [Unreleased]
 
 ### Added
+- `<layer>_time_field` also reads timestamps from JSONL (newest valid line) and Markdown YAML front-matter scalars.
 - `<layer>_git_dir`: treat the layer's patterns as git refs and judge freshness by tip commit time (`git log -1 --format=%ct`), never ref-file mtime. Local read-only git only — no fetch/network. Cannot combine with `<layer>_time_field`.
 
 ## [0.1.0] - 2026-10-23

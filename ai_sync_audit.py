@@ -72,15 +72,86 @@ def parse_time(value) -> float | None:
     return dt.timestamp()
 
 
+def _yaml_scalar(raw: str):
+    """Unquoted YAML scalar → str, or int/float when the token is numeric."""
+    value = raw.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        return value[1:-1]
+    if re.fullmatch(r"-?\d+(\.\d+)?([eE][+-]?\d+)?", value):
+        num = float(value)
+        return int(num) if num.is_integer() else num
+    return value
+
+
+def _front_matter_time(text: str, field: str) -> float | None:
+    """Top-level scalar from a leading --- … --- Markdown front-matter block."""
+    if not text.startswith("---"):
+        return None
+    nl = text.find("\n")
+    if nl < 0:
+        return None
+    body_lines = []
+    closed = False
+    for line in text[nl + 1:].splitlines():
+        if line.rstrip("\r") == "---":
+            closed = True
+            break
+        body_lines.append(line)
+    if not closed:
+        return None
+    for line in body_lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or ":" not in stripped:
+            continue
+        key, _, raw = stripped.partition(":")
+        if key.strip() != field:
+            continue
+        return parse_time(_yaml_scalar(raw))
+    return None
+
+
+def _jsonl_time(text: str, field: str) -> float | None:
+    """Newest usable top-level field across JSON object lines (JSONL)."""
+    best = None
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            data = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(data, dict):
+            continue
+        t = parse_time(data.get(field))
+        if t is not None and (best is None or t > best):
+            best = t
+    return best
+
+
 def content_time(path: str, field: str) -> float | None:
-    """Timestamp the agent wrote inside a JSON object file, e.g. "observed_at".
-    A sync job rewrites files, so mtime only says when it was copied."""
+    """Timestamp the agent wrote inside the file, e.g. "observed_at".
+
+    Supports a single JSON object, JSONL (newest valid line), and Markdown
+    YAML front-matter. A sync job rewrites files, so mtime only says when it
+    was copied."""
     try:
         with open(path, encoding="utf-8") as fh:
-            data = json.load(fh)
-    except (OSError, ValueError):
+            text = fh.read()
+    except OSError:
         return None
-    return parse_time(data.get(field)) if isinstance(data, dict) else None
+    if text.startswith("\ufeff"):
+        text = text[1:]
+    stripped = text.lstrip()
+    if stripped.startswith("---"):
+        return _front_matter_time(stripped, field)
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return _jsonl_time(text, field)
+    if isinstance(data, dict):
+        return parse_time(data.get(field))
+    return None  # JSON array / scalar — not a content-timestamp container
 
 
 def _age_hours(timestamp: float | None, now: float, source: str) -> tuple[float | None, str]:
