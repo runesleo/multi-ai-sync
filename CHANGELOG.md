@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+- `<layer>_time_field` also reads timestamps from JSONL (newest valid line) and Markdown YAML front-matter scalars.
+
 ## [0.1.0] - 2026-10-23
 
 ### Added

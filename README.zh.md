@@ -82,7 +82,7 @@ python3 ai_sync_audit.py --init      # Windows 用 py -3 ai_sync_audit.py --init
 |---|---|
 | `chat` / `results` / `memory` | 一个通配路径（`*`、`**`）或一组路径。用不到的层不写，表格里显示 `-`。 |
 | `<层>_mode` | `newest`（默认）：最新那份是新的就算新。`every`：每一份都要新——像 `*/latest.json` 这种一个 Bot 一份的目录要用它，不然 10 个里只要 1 个是新的就会显示 OK。 |
-| `<层>_time_field` | 按 JSON 文件里 AI 自己写的时间（顶层字段）算新旧，不按文件修改时间。同步任务拷过来的 JSON 结果都要配——不然两周前的结果一小时前刚拷过来，看起来也是新的。读不出这个字段就标 `UNREADABLE`。这是我实际踩到的坑。 |
+| `<层>_time_field` | 按文件里 AI 自己写的时间（顶层字段）算新旧，不按文件修改时间。支持单个 JSON 对象、JSONL（取最新有效行）、以及 Markdown YAML front-matter。同步任务拷过来的结果都要配——不然两周前的结果一小时前刚拷过来，看起来也是新的。读不出这个字段就标 `UNREADABLE`。这是我实际踩到的坑。 |
 | `max_age_hours` | 多久算过期，可以全局设，也可以每个 AI 单独设。 |
 
 小技巧：AI 是固定那几个的话，把每个的确切路径列出来（`"results": ["…/a/latest.json", "…/b/latest.json"]`），这样从来没写过文件的那个会显示 `MISSING`，而不是悄悄匹配不到。
@@ -94,7 +94,7 @@ python3 ai_sync_audit.py --init      # Windows 用 py -3 ai_sync_audit.py --init
 ## 环境要求
 
 - Python 3.9+，只用标准库。macOS、Linux、Windows 都行（Windows 用 `py -3`）。
-- **隐私**：自查读文件名和修改时间；配了 `*_time_field` 的 JSON 文件会整份解析。不往任何地方发数据。`--json` 的输出和你的配置文件里都有本机路径；`ai-sync.json` 和 `*.local.json` 已写进 `.gitignore`，自己的配置文件请用这两种名字。
+- **隐私**：自查读文件名和修改时间；配了 `*_time_field` 的文件会解析 JSON / JSONL / Markdown front-matter。不往任何地方发数据。`--json` 的输出和你的配置文件里都有本机路径；`ai-sync.json` 和 `*.local.json` 已写进 `.gitignore`，自己的配置文件请用这两种名字。
 
 ## 快速上手
 
@@ -109,7 +109,7 @@ python3 ai_sync_audit.py --json       # 给脚本、定时检查用
 
 | 场景 | 环境 | 结果 |
 |------|------|------|
-| 单元测试（`python3 -m unittest`） | macOS，Python 3.14 | 11 个测试通过 |
+| 单元测试（`python3 -m unittest`） | macOS，Python 3.14 | 15 个测试通过 |
 | 真实环境：一组云端 Bot + 本机 AI | macOS Apple Silicon | 抓到一个 Bot：按文件时间看是新的，按它自己写的时间已经一周多没更新 |
 | 拉改推 | 同上 | 之前收不到的结果，第一天大部分就到了 |
 
@@ -118,14 +118,13 @@ python3 ai_sync_audit.py --json       # 给脚本、定时检查用
 ## 已知限制（v0.1）
 
 - 只查有没有、新不新，不查结果对不对、下游有没有用上。
-- 文件内时间只支持单个 JSON 对象的顶层字段（还不支持 JSONL、Markdown front-matter）。
+- 文件内时间只支持顶层字段（JSON 对象、JSONL、或 Markdown front-matter 标量）。不支持嵌套路径和复杂 YAML。
 - 用 git 分支交结果的 AI（比如 Cursor 云端）要看提交时间，自查目前还不读提交时间，做法见 `skills/multi-ai-sync/SKILL.md`。
 - 让 AI 推文件回来，前提是你的 AI 产品允许它在你电脑上执行命令；不支持的话，退回「在对话里贴结构化结果」（见 `skills/multi-ai-sync/SKILL.md`）。
 
 ## 计划
 
 - 支持按 git 提交时间检查
-- 支持 JSONL、front-matter 里的时间
 - 可选的「下游用上了没」一层（每个被消费的结果留一份回执）
 
 ## 数据与网络访问
@@ -140,7 +139,7 @@ python3 ai_sync_audit.py --json       # 给脚本、定时检查用
 | 搭了「本机 → AI」记忆同步后的本机规则 | 写进你自己的 AI 的记忆，走那个 AI 产品 |
 | 用 git 交结果的 AI（比如 Cursor 云端） | 用 `git fetch` 从你自己的仓库远端拉取 |
 
-自查读什么：只读配置里写的路径，通常指向其他 AI 的对话记录、结果文件和记忆。读文件名和修改时间；只有配了 `*_time_field` 的 JSON 文件才整份解析。读到的环境变量只有路径里用到的 `~` 和 `$变量`。它从不读凭证；skill 也要求永远不要把凭证、钱包地址、金额或客户数据同步进任何记忆。
+自查读什么：只读配置里写的路径，通常指向其他 AI 的对话记录、结果文件和记忆。读文件名和修改时间；配了 `*_time_field` 的文件会解析 JSON / JSONL / Markdown front-matter。读到的环境变量只有路径里用到的 `~` 和 `$变量`。它从不读凭证；skill 也要求永远不要把凭证、钱包地址、金额或客户数据同步进任何记忆。
 
 只存在你本机的：`ai-sync.json`（由 `--init` 写出，已在 `.gitignore` 里）、你为推回来的结果和记忆选的镜像目录，以及你自己加的定时任务。自查本身不写别的东西。
 
