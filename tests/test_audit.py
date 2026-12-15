@@ -24,6 +24,49 @@ def iso(now: float, hours_ago: float) -> str:
     return (datetime.fromtimestamp(now, timezone.utc) - timedelta(hours=hours_ago)).isoformat()
 
 
+def git(repo: Path, *args: str, env: dict | None = None) -> subprocess.CompletedProcess:
+    base = {
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.com",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.com",
+        **os.environ,
+    }
+    if env:
+        base.update(env)
+    return subprocess.run(
+        ["git", "-C", str(repo), *args],
+        capture_output=True, text=True, check=True, env=base,
+    )
+
+
+def init_temp_repo(path: Path) -> Path:
+    path.mkdir(parents=True, exist_ok=True)
+    git(path, "init")
+    git(path, "config", "user.email", "test@example.com")
+    git(path, "config", "user.name", "Test")
+    return path
+
+
+def commit_at(repo: Path, message: str, when: float, branch: str | None = None) -> None:
+    if branch:
+        has_head = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", "HEAD"],
+            capture_output=True,
+        ).returncode == 0
+        if has_head:
+            git(repo, "checkout", "-B", branch)
+        else:
+            git(repo, "checkout", "--orphan", branch)
+    (repo / "receipt.txt").write_text(message + "\n")
+    git(repo, "add", "receipt.txt")
+    stamp = datetime.fromtimestamp(when, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S +0000")
+    git(repo, "commit", "-m", message, env={
+        "GIT_AUTHOR_DATE": stamp,
+        "GIT_COMMITTER_DATE": stamp,
+    })
+
+
 class AuditTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -142,6 +185,87 @@ class AuditTest(unittest.TestCase):
                 sys.stdout = old
         self.assertTrue(json.loads(cfg.read_text())["agents"])
         self.assertEqual(a.main(["--init", "--config", str(cfg)]), 2)
+
+    def test_git_commit_time_ok_stale_and_missing(self):
+        repo = init_temp_repo(self.d / "repo")
+        fresh = self.now - 2 * 3600
+        stale = self.now - 50 * 3600
+        commit_at(repo, "fresh work", fresh, branch="agent/fresh")
+        commit_at(repo, "old work", stale, branch="agent/stale")
+        # Touch a loose ref file to a "fresh" mtime — audit must ignore it.
+        ref_path = repo / ".git" / "refs" / "heads" / "agent" / "stale"
+        os.utime(ref_path, (self.now, self.now))
+
+        row = self.audit({
+            "name": "git-bot",
+            "results": ["agent/fresh", "agent/stale", "agent/missing"],
+            "results_git_dir": str(repo),
+            "results_mode": "every",
+            "max_age_hours": 36,
+        })["agents"][0]
+        results = row["results"]
+        self.assertEqual(results["status"], a.MISSING)  # one missing ref is a gap
+        by_ref = {p["pattern"]: p for p in results["patterns"]}
+        self.assertEqual(by_ref["agent/fresh"]["status"], a.OK)
+        self.assertEqual(by_ref["agent/fresh"]["time_source"], "commit")
+        self.assertEqual(by_ref["agent/stale"]["status"], a.STALE)
+        self.assertEqual(by_ref["agent/stale"]["time_source"], "commit")
+        self.assertAlmostEqual(by_ref["agent/stale"]["newest_age_hours"], 50.0, delta=0.2)
+        self.assertEqual(by_ref["agent/missing"]["status"], a.MISSING)
+
+        fresh_only = self.audit({
+            "name": "git-bot",
+            "results": "agent/fresh",
+            "results_git_dir": str(repo),
+            "max_age_hours": 36,
+        })["agents"][0]["results"]
+        self.assertEqual(fresh_only["status"], a.OK)
+        self.assertEqual(fresh_only["patterns"][0]["time_source"], "commit")
+        # A list of refs is like a list of exact paths: each is checked; one STALE
+        # ref makes the layer STALE even in default newest mode.
+        both = self.audit({
+            "name": "git-bot",
+            "results": ["agent/fresh", "agent/stale"],
+            "results_git_dir": str(repo),
+            "max_age_hours": 36,
+        })["agents"][0]["results"]
+        self.assertEqual(both["status"], a.STALE)
+
+    def test_git_commit_time_not_ref_mtime(self):
+        repo = init_temp_repo(self.d / "repo2")
+        commit_at(repo, "old", self.now - 80 * 3600, branch="agent/old")
+        ref_path = repo / ".git" / "refs" / "heads" / "agent" / "old"
+        os.utime(ref_path, (self.now, self.now))  # looks brand new as a file
+        row = self.audit({
+            "name": "git-bot",
+            "results": "agent/old",
+            "results_git_dir": str(repo),
+            "max_age_hours": 36,
+        })["agents"][0]
+        self.assertEqual(row["results"]["status"], a.STALE)
+        self.assertEqual(row["results"]["patterns"][0]["time_source"], "commit")
+
+    def test_git_dir_rejects_time_field_and_bad_dir(self):
+        with self.assertRaises(a.ConfigError):
+            self.audit({"name": "x", "results": "main", "results_git_dir": str(self.d),
+                        "results_time_field": "observed_at"})
+        with self.assertRaises(a.ConfigError):
+            self.audit({"name": "x", "results": "main", "results_git_dir": ""})
+        row = self.audit({
+            "name": "x",
+            "results": "main",
+            "results_git_dir": str(self.d / "not-a-repo"),
+        })["agents"][0]
+        self.assertEqual(row["results"]["status"], a.UNREADABLE)
+
+    def test_commit_time_helper_reads_authored_epoch(self):
+        repo = init_temp_repo(self.d / "repo3")
+        when = self.now - 12 * 3600
+        commit_at(repo, "mid", when, branch="agent/mid")
+        got = a.commit_time(str(repo), "agent/mid")
+        self.assertIsNotNone(got)
+        self.assertAlmostEqual(got, when, delta=2)
+        self.assertIsNone(a.commit_time(str(repo), "no/such/ref"))
 
 
 if __name__ == "__main__":

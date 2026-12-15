@@ -78,9 +78,10 @@ Edit `ai-sync.json` — one entry per agent, a path pattern for each layer you c
 
 | Key | Meaning |
 |---|---|
-| `chat` / `results` / `memory` | A glob (`*`, `**`) or a list of them. Leave a layer out if it doesn't apply (shown as `-`). |
+| `chat` / `results` / `memory` | A glob (`*`, `**`) or a list of them. Leave a layer out if it doesn't apply (shown as `-`). With `<layer>_git_dir`, these are git refs instead of file paths. |
 | `<layer>_mode` | `newest` (default): the layer is fresh if its newest file is. `every`: every matched file must be fresh — use it for one-file-per-agent folders like `*/latest.json`. |
-| `<layer>_time_field` | Read freshness from a top-level timestamp field inside a JSON object file, instead of the file's modified time. Use it for JSON results a sync job copies — a two-week-old result copied an hour ago otherwise looks fresh. If the field can't be read, the layer is `UNREADABLE`. |
+| `<layer>_time_field` | Read freshness from a top-level timestamp field inside a JSON object file, instead of the file's modified time. Use it for JSON results a sync job copies — a two-week-old result copied an hour ago otherwise looks fresh. If the field can't be read, the layer is `UNREADABLE`. Cannot combine with `<layer>_git_dir`. |
+| `<layer>_git_dir` | Local git checkout. The layer's patterns are refs (e.g. `origin/cursor/…`); freshness is tip **commit** time via read-only `git log`, never ref-file mtime. `git fetch` yourself first — the audit does not touch the network. Missing ref → `MISSING`; unusable repo / unreadable commit time → `UNREADABLE`. |
 | `max_age_hours` | Freshness limit, top-level default or per agent. |
 
 Tip: for a fixed set of agents, list their exact paths (`"results": ["…/a/latest.json", "…/b/latest.json"]`) so an agent that never wrote anything shows as `MISSING` instead of silently not matching.
@@ -92,7 +93,7 @@ Tip: for a fixed set of agents, list their exact paths (`"results": ["…/a/late
 ## Requirements
 
 - Python 3.9+, standard library only. macOS, Linux or Windows (`py -3` on Windows).
-- **Privacy:** the audit reads file names and modification times, and fully parses JSON files you give a `*_time_field` for. It sends nothing anywhere. `--json` output contains your local paths; so does your config. `ai-sync.json` and `*.local.json` are git-ignored — keep custom configs under those names.
+- **Privacy:** the audit reads file names and modification times, fully parses JSON files you give a `*_time_field` for, and for `*_git_dir` layers runs local read-only `git` (`rev-parse` / `log`) with no network. It sends nothing anywhere. `--json` output contains your local paths; so does your config. `ai-sync.json` and `*.local.json` are git-ignored — keep custom configs under those names.
 
 ## Quick start
 
@@ -107,7 +108,7 @@ Put the `--json` run on a schedule (cron, launchd, Windows Task Scheduler) so th
 
 | Case | Environment | Result |
 |------|-------------|--------|
-| Unit tests (`python3 -m unittest`) | macOS, Python 3.14 | 11 tests pass |
+| Unit tests (`python3 -m unittest`) | macOS, Python 3.14 | 15 tests pass |
 | Real setup: a cloud agent team + a local agent | macOS Apple Silicon | Caught a tracker whose result looked fresh by file time but was over a week old by its own timestamp |
 | Push-instead-of-pull | Same setup | Most tracker results that hadn't been arriving arrived on the first day |
 
@@ -117,12 +118,11 @@ The push fix was observed in one setup over one day. Not run on Python 3.9 yet (
 
 - Checks presence and freshness — not whether a result is *correct* or was *used* downstream.
 - Content timestamps: top-level field of a single JSON object only (no JSONL, no Markdown front-matter yet).
-- Git branches as results (e.g. Cursor cloud agents) need commit time, which the audit doesn't read yet — see `skills/multi-ai-sync/SKILL.md`.
+- Git-based results: configure `<layer>_git_dir` + refs; you still `git fetch` yourself — the audit only reads local commit time.
 - Pushing files back needs an agent product that can run commands on your computer. Without that, fall back to structured results in chat (`skills/multi-ai-sync/SKILL.md`).
 
 ## Roadmap
 
-- Commit-time check for git-based agents
 - JSONL and front-matter timestamps
 - Optional "used downstream" layer (a receipt per consumed result)
 
@@ -138,7 +138,7 @@ The audit script makes no network calls, has no telemetry, and sends nothing to 
 | Your local rules, if you set up local → agent memory sync | Into your own agents' memory, through that agent product |
 | Results of git-based agents (e.g. Cursor cloud agents) | Fetched with `git fetch` from your own repository remote |
 
-What the audit reads: only the paths in your config, which usually point at other agents' chat transcripts, result files, and memory. It reads file names and modification times, and fully parses only JSON files you set a `*_time_field` for. The only environment it reads is `~` and `$VARS` used in those paths. It never reads credentials, and the skill says never to sync credentials, wallet addresses, amounts, or client data into any memory.
+What the audit reads: only the paths in your config, which usually point at other agents' chat transcripts, result files, memory, and (with `*_git_dir`) local git refs. It reads file names and modification times, fully parses only JSON files you set a `*_time_field` for, and for git layers runs local read-only `git rev-parse` / `git log` (no fetch, no push). The only environment it reads is `~` and `$VARS` used in those paths. It never reads credentials, and the skill says never to sync credentials, wallet addresses, amounts, or client data into any memory.
 
 Stored only on your machine: `ai-sync.json` (written by `--init`; git-ignored), the mirror folders you choose for pushed results and memory, and any scheduled job you add yourself. The audit itself writes nothing else.
 

@@ -19,6 +19,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import time
 from datetime import datetime, timezone
@@ -82,20 +83,70 @@ def content_time(path: str, field: str) -> float | None:
     return parse_time(data.get(field)) if isinstance(data, dict) else None
 
 
-def file_age(path: str, time_field: str | None, now: float) -> tuple[float | None, str]:
+def _age_hours(timestamp: float | None, now: float, source: str) -> tuple[float | None, str]:
     """(age in hours, source). Age None means unreadable."""
-    if time_field:
-        t = content_time(path, time_field)
-        source = "content"
-    else:
-        t = os.path.getmtime(path)
-        source = "mtime"
-    if t is None:
+    if timestamp is None:
         return None, source
-    age = round((now - t) / 3600, 1)
+    age = round((now - timestamp) / 3600, 1)
     if age < -FUTURE_TOLERANCE_HOURS:  # a timestamp from the future is not trustworthy
         return None, source
     return max(age, 0.0), source
+
+
+def file_age(path: str, time_field: str | None, now: float) -> tuple[float | None, str]:
+    """(age in hours, source). Age None means unreadable."""
+    if time_field:
+        return _age_hours(content_time(path, time_field), now, "content")
+    return _age_hours(os.path.getmtime(path), now, "mtime")
+
+
+def resolve_commit(repo: str, ref: str) -> str | None:
+    """SHA of ref^{commit}, or None if the ref is missing / not a commit."""
+    try:
+        resolved = subprocess.run(
+            ["git", "-C", repo, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+            capture_output=True, text=True, check=False,
+        )
+    except OSError:
+        return None
+    sha = resolved.stdout.strip()
+    return sha if resolved.returncode == 0 and sha else None
+
+
+def commit_time(repo: str, ref: str) -> float | None:
+    """Epoch seconds of the tip commit for ref. Local read-only git; no network.
+
+    Returns None when the ref is missing or commit time cannot be read.
+    Never uses ref-file mtime — git fetch / git gc make that unreliable.
+    """
+    sha = resolve_commit(repo, ref)
+    if sha is None:
+        return None
+    try:
+        proc = subprocess.run(
+            ["git", "-C", repo, "log", "-1", "--format=%ct", sha],
+            capture_output=True, text=True, check=False,
+        )
+    except OSError:
+        return None
+    if proc.returncode != 0:
+        return None
+    line = proc.stdout.strip()
+    if not line.isdigit():
+        return None
+    return float(line)
+
+
+def _status_from_ages(ages: dict, unreadable: list, max_age: float, mode: str) -> tuple[str, float | None]:
+    newest = min(ages.values()) if ages else None
+    if mode == "every":
+        stale = any(a > max_age for a in ages.values())
+        status = UNREADABLE if unreadable else (STALE if stale else OK)
+    elif newest is None:
+        status = UNREADABLE
+    else:
+        status = OK if newest <= max_age else STALE
+    return status, newest
 
 
 def check_pattern(pattern: str, max_age: float, now: float, time_field: str | None, mode: str) -> dict:
@@ -110,29 +161,63 @@ def check_pattern(pattern: str, max_age: float, now: float, time_field: str | No
             unreadable.append(f)
         else:
             ages[f] = age
-    stale = sorted((f for f, a in ages.items() if a > max_age), key=lambda f: -ages[f])
-    newest = min(ages.values()) if ages else None
-    if mode == "every":
-        status = UNREADABLE if unreadable else (STALE if stale else OK)
-    elif newest is None:
-        status = UNREADABLE
-    else:
-        status = OK if newest <= max_age else STALE
+    status, newest = _status_from_ages(ages, unreadable, max_age, mode)
     return {
         "pattern": pattern,
         "status": status,
         "files": len(files),
         "newest_age_hours": newest,
         "oldest_age_hours": max(ages.values()) if ages else None,
-        "stale": stale if mode == "every" else [],
+        "stale": sorted((f for f, a in ages.items() if a > max_age), key=lambda f: -ages[f]) if mode == "every" else [],
         "unreadable": unreadable,
         "time_source": source,
     }
 
 
-def check_layer(spec, max_age: float, now: float, time_field: str | None, mode: str) -> dict:
+def git_repo_usable(repo: str) -> bool:
+    try:
+        probe = subprocess.run(
+            ["git", "-C", repo, "rev-parse", "--is-inside-work-tree"],
+            capture_output=True, text=True, check=False,
+        )
+    except OSError:
+        return False
+    return probe.returncode == 0 and probe.stdout.strip() == "true"
+
+
+def check_git_ref(repo: str, ref: str, max_age: float, now: float, mode: str) -> dict:
+    """Freshness of one git ref by tip commit time (not ref-file mtime)."""
+    if not git_repo_usable(repo):
+        return {"pattern": ref, "status": UNREADABLE, "files": 1, "newest_age_hours": None,
+                "oldest_age_hours": None, "stale": [], "unreadable": [ref], "time_source": "commit"}
+    if resolve_commit(repo, ref) is None:
+        return {"pattern": ref, "status": MISSING, "files": 0, "newest_age_hours": None,
+                "oldest_age_hours": None, "stale": [], "unreadable": [], "time_source": "commit"}
+    age, source = _age_hours(commit_time(repo, ref), now, "commit")
+    if age is None:
+        return {"pattern": ref, "status": UNREADABLE, "files": 1, "newest_age_hours": None,
+                "oldest_age_hours": None, "stale": [], "unreadable": [ref], "time_source": source}
+    ages = {ref: age}
+    status, newest = _status_from_ages(ages, [], max_age, mode)
+    return {
+        "pattern": ref,
+        "status": status,
+        "files": 1,
+        "newest_age_hours": newest,
+        "oldest_age_hours": age,
+        "stale": [ref] if mode == "every" and age > max_age else [],
+        "unreadable": [],
+        "time_source": source,
+    }
+
+
+def check_layer(spec, max_age: float, now: float, time_field: str | None, mode: str,
+                git_dir: str | None = None) -> dict:
     patterns = [spec] if isinstance(spec, str) else spec
-    parts = [check_pattern(p, max_age, now, time_field, mode) for p in patterns]
+    if git_dir is not None:
+        parts = [check_git_ref(git_dir, p, max_age, now, mode) for p in patterns]
+    else:
+        parts = [check_pattern(p, max_age, now, time_field, mode) for p in patterns]
     status = max((p["status"] for p in parts), key=lambda s: SEVERITY[s])
     ages = [p["newest_age_hours"] for p in parts if p["newest_age_hours"] is not None]
     return {
@@ -183,7 +268,17 @@ def audit(config, now: float | None = None) -> dict:
             time_field = agent.get(f"{layer}_time_field")
             if time_field is not None and (not isinstance(time_field, str) or not time_field):
                 raise ConfigError(f"{name}: {layer}_time_field must be a field name")
-            row[layer] = check_layer(spec, max_age, now, time_field, mode)
+            git_dir_raw = agent.get(f"{layer}_git_dir")
+            git_dir = None
+            if git_dir_raw is not None:
+                if not isinstance(git_dir_raw, str) or not git_dir_raw.strip():
+                    raise ConfigError(f"{name}: {layer}_git_dir must be a path to a local git repo")
+                if time_field is not None:
+                    raise ConfigError(
+                        f"{name}: {layer}_git_dir and {layer}_time_field cannot be used together"
+                    )
+                git_dir = os.path.expanduser(os.path.expandvars(git_dir_raw.strip()))
+            row[layer] = check_layer(spec, max_age, now, time_field, mode, git_dir=git_dir)
             configured += 1
         if not configured:
             raise ConfigError(f"{name}: configure at least one of {LAYERS}")

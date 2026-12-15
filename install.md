@@ -23,6 +23,7 @@ Run `python3 --version` (3.9+ needed).
 
 - Folder with one result file per agent (`*/latest.json`): set `results_mode` to `every`.
 - JSON results copied by a sync job: set `results_time_field` to the timestamp field the agent writes (e.g. `observed_at`).
+- Git-branch results (e.g. Cursor cloud agents): after `git fetch`, set `results_git_dir` to the local checkout and `results` to the ref (e.g. `origin/<agent-branch>`). Do not use ref-file mtime.
 
 ## 4. Steps only the user can do
 
