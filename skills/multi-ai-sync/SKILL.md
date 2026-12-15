@@ -21,9 +21,9 @@ Then ask a fourth question by hand: did anything downstream *use* the result, or
 
 Typical finding: the chat shows a short summary, the full result sits in a file inside the agent's cloud sandbox, and nothing ever brought that file home.
 
-**Judge freshness by the time the agent wrote inside the result, not the file's modified time.** A sync job rewrites files, so a two-week-old result copied an hour ago looks fresh. Use `results_time_field` (e.g. `observed_at`) — works for a JSON object, JSONL, or Markdown front-matter.
+**Judge freshness by the time the agent wrote inside the result, not the file's modified time.** A sync job rewrites files, so a two-week-old result copied an hour ago looks fresh. Use `results_time_field` (e.g. `observed_at`) — works for a JSON object, JSONL, or Markdown front-matter. For agents whose result is a git branch, use `results_git_dir` + the ref instead — freshness is commit time.
 
-**Check every file, not just the newest.** In a folder with one result per agent, "the newest file is fresh" says nothing about the others. Use `results_mode: "every"`, or list each agent's exact path so one that never wrote anything shows as MISSING.
+**Check every file, not just the newest.** In a folder with one result per agent, "the newest file is fresh" says nothing about the others. Use `results_mode: "every"`, or list each agent's exact path (or each git ref) so one that never wrote anything shows as MISSING.
 
 ## 2. Diagnose the transport
 
@@ -43,7 +43,7 @@ Many agent products let the agent run commands on a connected computer. Use that
 
 ### Same pattern, other products
 
-- **Cursor cloud agents**: the dashboard shows a title, last update and an opening snippet; the full transcript isn't readable from outside. The durable result is what the agent commits. Judge it by commit time (`git log -1 --format=%ct origin/<agent-branch>` after `git fetch`), not by ref-file mtime — `git fetch` touches refs and `git gc` packs them away. Ask the agent to commit a small receipt file (what it did, when, which checks passed) with each result.
+- **Cursor cloud agents**: the dashboard shows a title, last update and an opening snippet; the full transcript isn't readable from outside. The durable result is what the agent commits. After `git fetch`, put the checkout in `results_git_dir` and the branch ref in `results` (e.g. `origin/<agent-branch>`); the audit reads tip **commit** time only — never ref-file mtime (`git fetch` touches refs and `git gc` packs them away). Ask the agent to commit a small receipt file (what it did, when, which checks passed) with each result.
 - **Any agent without a computer connector**: have it paste the full structured result in chat inside a fixed marker block, and parse that. Accept that long results may be truncated; ask for a pointer to the full file.
 
 ## 4. Memory — sync both ways

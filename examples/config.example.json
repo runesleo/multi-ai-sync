@@ -20,6 +20,12 @@
       "name": "Local coding agent",
       "chat": "~/REPLACE/local-agent/sessions/**/*.jsonl",
       "memory": "~/REPLACE/local-agent/memory/*.md"
+    },
+    {
+      "name": "Cursor cloud agent (git result)",
+      "results": "origin/REPLACE-agent-branch",
+      "results_git_dir": "~/REPLACE/your-git-checkout",
+      "max_age_hours": 36
     }
   ]
 }
